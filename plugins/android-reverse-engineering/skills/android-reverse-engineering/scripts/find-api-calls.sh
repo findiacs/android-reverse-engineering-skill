@@ -66,10 +66,64 @@ section() {
   echo
 }
 
-run_grep() {
-  local pattern="$1"
+PATTERNS=()
+
+add_pattern() {
+  PATTERNS+=("$1")
+}
+
+# --- Retrofit ---
+if [[ "$SEARCH_ALL" == true || "$SEARCH_RETROFIT" == true ]]; then
+  add_pattern '@(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS|HTTP)\s*\('
+  add_pattern '@(Headers|Header|Query|QueryMap|Path|Body|Field|FieldMap|Part|PartMap|Url)\s*\('
+  add_pattern '(baseUrl|base_url)\s*\('
+fi
+
+# --- OkHttp ---
+if [[ "$SEARCH_ALL" == true || "$SEARCH_OKHTTP" == true ]]; then
+  add_pattern '(Request\.Builder|HttpUrl|\.newCall|\.enqueue|addInterceptor|addNetworkInterceptor)'
+  add_pattern '(\.url\s*\(|\.addQueryParameter|\.addPathSegment|\.scheme\s*\(|\.host\s*\()'
+fi
+
+# --- Volley ---
+if [[ "$SEARCH_ALL" == true || "$SEARCH_VOLLEY" == true ]]; then
+  add_pattern '(StringRequest|JsonObjectRequest|JsonArrayRequest|ImageRequest|RequestQueue|Volley\.newRequestQueue)'
+fi
+
+# --- Hardcoded URLs ---
+if [[ "$SEARCH_ALL" == true || "$SEARCH_URLS" == true ]]; then
+  add_pattern '"https?://[^"]+'
+  add_pattern '(openConnection|setRequestMethod|HttpURLConnection|HttpsURLConnection)'
+  add_pattern '(loadUrl|loadData|evaluateJavascript|addJavascriptInterface|WebViewClient|WebChromeClient)'
+fi
+
+# --- Auth patterns ---
+if [[ "$SEARCH_ALL" == true || "$SEARCH_AUTH" == true ]]; then
+  add_pattern '(api[_-]?key|auth[_-]?token|bearer|authorization|x-api-key|client[_-]?secret|access[_-]?token)'
+  add_pattern '(BASE_URL|API_URL|SERVER_URL|ENDPOINT|API_BASE|HOST_NAME)'
+fi
+
+MATCHING_FILES=$(mktemp)
+trap 'rm -f "$MATCHING_FILES"' EXIT
+
+if [[ ${#PATTERNS[@]} -gt 0 ]]; then
+  COMBINED_REGEX=$(IFS="|"; echo "${PATTERNS[*]}")
   # shellcheck disable=SC2086
-  grep $GREP_OPTS -E "$pattern" "$SOURCE_DIR" 2>/dev/null || true
+  grep -ilE -Z "$COMBINED_REGEX" $GREP_OPTS "$SOURCE_DIR" 2>/dev/null > "$MATCHING_FILES" || true
+fi
+
+run_grep() {
+  local opts=""
+  if [[ "$1" == "-i" ]]; then
+    opts="-i"
+    shift
+  fi
+  local pattern="$1"
+
+  if [[ -s "$MATCHING_FILES" ]]; then
+    # shellcheck disable=SC2086
+    xargs -0 < "$MATCHING_FILES" grep $GREP_OPTS $opts -E "$pattern" /dev/null 2>/dev/null || true
+  fi
 }
 
 # --- Retrofit ---
