@@ -66,10 +66,66 @@ section() {
   echo
 }
 
+# Two-pass implementation:
+# 1. Collect all patterns and run a single case-insensitive regex to cache matching files.
+# 2. Use xargs on the cached list for specific searches to avoid redundant directory scanning.
+
+TMP_FILES=$(mktemp)
+trap 'rm -f "$TMP_FILES"' EXIT
+
+PATTERNS=()
+
+if [[ "$SEARCH_ALL" == true || "$SEARCH_RETROFIT" == true ]]; then
+  PATTERNS+=('@(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS|HTTP)\s*\(')
+  PATTERNS+=('@(Headers|Header|Query|QueryMap|Path|Body|Field|FieldMap|Part|PartMap|Url)\s*\(')
+  PATTERNS+=('(baseUrl|base_url)\s*\(')
+fi
+
+if [[ "$SEARCH_ALL" == true || "$SEARCH_OKHTTP" == true ]]; then
+  PATTERNS+=('(Request\.Builder|HttpUrl|\.newCall|\.enqueue|addInterceptor|addNetworkInterceptor)')
+  PATTERNS+=('(\.url\s*\(|\.addQueryParameter|\.addPathSegment|\.scheme\s*\(|\.host\s*\()')
+fi
+
+if [[ "$SEARCH_ALL" == true || "$SEARCH_VOLLEY" == true ]]; then
+  PATTERNS+=('(StringRequest|JsonObjectRequest|JsonArrayRequest|ImageRequest|RequestQueue|Volley\.newRequestQueue)')
+fi
+
+if [[ "$SEARCH_ALL" == true || "$SEARCH_URLS" == true ]]; then
+  PATTERNS+=('"https?://[^"]+')
+  PATTERNS+=('(openConnection|setRequestMethod|HttpURLConnection|HttpsURLConnection)')
+  PATTERNS+=('(loadUrl|loadData|evaluateJavascript|addJavascriptInterface|WebViewClient|WebChromeClient)')
+fi
+
+if [[ "$SEARCH_ALL" == true || "$SEARCH_AUTH" == true ]]; then
+  PATTERNS+=('(api[_-]?key|auth[_-]?token|bearer|authorization|x-api-key|client[_-]?secret|access[_-]?token)')
+  PATTERNS+=('(BASE_URL|API_URL|SERVER_URL|ENDPOINT|API_BASE|HOST_NAME)')
+fi
+
+COMBINED_PATTERN=""
+for p in "${PATTERNS[@]}"; do
+  if [ -z "$COMBINED_PATTERN" ]; then
+    COMBINED_PATTERN="($p)"
+  else
+    COMBINED_PATTERN="$COMBINED_PATTERN|($p)"
+  fi
+done
+
+if [ -n "$COMBINED_PATTERN" ]; then
+  # Pass 1: Find matching files
+  # shellcheck disable=SC2086
+  grep -ilZ -E "$COMBINED_PATTERN" $GREP_OPTS "$SOURCE_DIR" 2>/dev/null > "$TMP_FILES" || true
+fi
+
 run_grep() {
   local pattern="$1"
-  # shellcheck disable=SC2086
-  grep $GREP_OPTS -E "$pattern" "$SOURCE_DIR" 2>/dev/null || true
+  shift
+  local flags="$*"
+
+  if [ -s "$TMP_FILES" ]; then
+    # Pass /dev/null explicitly so grep always prefixes the filename, even for single matches
+    # shellcheck disable=SC2086
+    xargs -0 grep $GREP_OPTS $flags -E "$pattern" /dev/null < "$TMP_FILES" 2>/dev/null || true
+  fi
 }
 
 # --- Retrofit ---
@@ -109,9 +165,9 @@ fi
 # --- Auth patterns ---
 if [[ "$SEARCH_ALL" == true || "$SEARCH_AUTH" == true ]]; then
   section "Authentication & API Keys"
-  run_grep -i '(api[_-]?key|auth[_-]?token|bearer|authorization|x-api-key|client[_-]?secret|access[_-]?token)'
+  run_grep '(api[_-]?key|auth[_-]?token|bearer|authorization|x-api-key|client[_-]?secret|access[_-]?token)' -i
   section "Base URLs and Constants"
-  run_grep -i '(BASE_URL|API_URL|SERVER_URL|ENDPOINT|API_BASE|HOST_NAME)'
+  run_grep '(BASE_URL|API_URL|SERVER_URL|ENDPOINT|API_BASE|HOST_NAME)' -i
 fi
 
 echo
