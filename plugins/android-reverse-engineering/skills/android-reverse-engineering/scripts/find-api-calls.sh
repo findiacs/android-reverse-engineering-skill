@@ -66,53 +66,93 @@ section() {
   echo
 }
 
-run_grep() {
+PATTERNS=()
+
+run_grep_collect() {
   local pattern="$1"
-  # shellcheck disable=SC2086
-  grep $GREP_OPTS -E "$pattern" "$SOURCE_DIR" 2>/dev/null || true
+  if [[ "$1" == "-i" ]]; then
+    pattern="$2"
+  fi
+  PATTERNS+=("$pattern")
 }
 
-# --- Retrofit ---
-if [[ "$SEARCH_ALL" == true || "$SEARCH_RETROFIT" == true ]]; then
-  section "Retrofit Annotations"
-  run_grep '@(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS|HTTP)\s*\('
-  section "Retrofit Headers & Parameters"
-  run_grep '@(Headers|Header|Query|QueryMap|Path|Body|Field|FieldMap|Part|PartMap|Url)\s*\('
-  section "Retrofit Base URL"
-  run_grep '(baseUrl|base_url)\s*\('
-fi
+run_sections() {
+  local runner="$1"
 
-# --- OkHttp ---
-if [[ "$SEARCH_ALL" == true || "$SEARCH_OKHTTP" == true ]]; then
-  section "OkHttp Request Building"
-  run_grep '(Request\.Builder|HttpUrl|\.newCall|\.enqueue|addInterceptor|addNetworkInterceptor)'
-  section "OkHttp URL Construction"
-  run_grep '(\.url\s*\(|\.addQueryParameter|\.addPathSegment|\.scheme\s*\(|\.host\s*\()'
-fi
+  # --- Retrofit ---
+  if [[ "$SEARCH_ALL" == true || "$SEARCH_RETROFIT" == true ]]; then
+    [[ "$runner" == "run_grep_exec" ]] && section "Retrofit Annotations"
+    $runner '@(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS|HTTP)\s*\('
+    [[ "$runner" == "run_grep_exec" ]] && section "Retrofit Headers & Parameters"
+    $runner '@(Headers|Header|Query|QueryMap|Path|Body|Field|FieldMap|Part|PartMap|Url)\s*\('
+    [[ "$runner" == "run_grep_exec" ]] && section "Retrofit Base URL"
+    $runner '(baseUrl|base_url)\s*\('
+  fi
 
-# --- Volley ---
-if [[ "$SEARCH_ALL" == true || "$SEARCH_VOLLEY" == true ]]; then
-  section "Volley Requests"
-  run_grep '(StringRequest|JsonObjectRequest|JsonArrayRequest|ImageRequest|RequestQueue|Volley\.newRequestQueue)'
-fi
+  # --- OkHttp ---
+  if [[ "$SEARCH_ALL" == true || "$SEARCH_OKHTTP" == true ]]; then
+    [[ "$runner" == "run_grep_exec" ]] && section "OkHttp Request Building"
+    $runner '(Request\.Builder|HttpUrl|\.newCall|\.enqueue|addInterceptor|addNetworkInterceptor)'
+    [[ "$runner" == "run_grep_exec" ]] && section "OkHttp URL Construction"
+    $runner '(\.url\s*\(|\.addQueryParameter|\.addPathSegment|\.scheme\s*\(|\.host\s*\()'
+  fi
 
-# --- Hardcoded URLs ---
-if [[ "$SEARCH_ALL" == true || "$SEARCH_URLS" == true ]]; then
-  section "Hardcoded URLs (http:// and https://)"
-  run_grep '"https?://[^"]+'
-  section "HttpURLConnection"
-  run_grep '(openConnection|setRequestMethod|HttpURLConnection|HttpsURLConnection)'
-  section "WebView URLs"
-  run_grep '(loadUrl|loadData|evaluateJavascript|addJavascriptInterface|WebViewClient|WebChromeClient)'
-fi
+  # --- Volley ---
+  if [[ "$SEARCH_ALL" == true || "$SEARCH_VOLLEY" == true ]]; then
+    [[ "$runner" == "run_grep_exec" ]] && section "Volley Requests"
+    $runner '(StringRequest|JsonObjectRequest|JsonArrayRequest|ImageRequest|RequestQueue|Volley\.newRequestQueue)'
+  fi
 
-# --- Auth patterns ---
-if [[ "$SEARCH_ALL" == true || "$SEARCH_AUTH" == true ]]; then
-  section "Authentication & API Keys"
-  run_grep -i '(api[_-]?key|auth[_-]?token|bearer|authorization|x-api-key|client[_-]?secret|access[_-]?token)'
-  section "Base URLs and Constants"
-  run_grep -i '(BASE_URL|API_URL|SERVER_URL|ENDPOINT|API_BASE|HOST_NAME)'
-fi
+  # --- Hardcoded URLs ---
+  if [[ "$SEARCH_ALL" == true || "$SEARCH_URLS" == true ]]; then
+    [[ "$runner" == "run_grep_exec" ]] && section "Hardcoded URLs (http:// and https://)"
+    $runner '"https?://[^"]+'
+    [[ "$runner" == "run_grep_exec" ]] && section "HttpURLConnection"
+    $runner '(openConnection|setRequestMethod|HttpURLConnection|HttpsURLConnection)'
+    [[ "$runner" == "run_grep_exec" ]] && section "WebView URLs"
+    $runner '(loadUrl|loadData|evaluateJavascript|addJavascriptInterface|WebViewClient|WebChromeClient)'
+  fi
+
+  # --- Auth patterns ---
+  if [[ "$SEARCH_ALL" == true || "$SEARCH_AUTH" == true ]]; then
+    [[ "$runner" == "run_grep_exec" ]] && section "Authentication & API Keys"
+    $runner -i '(api[_-]?key|auth[_-]?token|bearer|authorization|x-api-key|client[_-]?secret|access[_-]?token)'
+    [[ "$runner" == "run_grep_exec" ]] && section "Base URLs and Constants"
+    $runner -i '(BASE_URL|API_URL|SERVER_URL|ENDPOINT|API_BASE|HOST_NAME)'
+  fi
+}
+
+run_sections "run_grep_collect"
+
+# Build combined pattern for the first pass cache
+COMBINED_PATTERN=$(IFS="|"; echo "${PATTERNS[*]}")
+
+# Setup temp file for pass 1 cache
+TMP_FILE=$(mktemp -t find-api-calls-XXXXXX)
+trap 'rm -f "$TMP_FILE"' EXIT
+
+# Pass 1: Cache files matching any pattern
+# We use -rilZE to recursively list files with matches, ignoring case, using extended regex, and outputting null-terminated names.
+# shellcheck disable=SC2086
+grep -rilZE $GREP_OPTS -E "$COMBINED_PATTERN" "$SOURCE_DIR" > "$TMP_FILE" || true
+
+run_grep_exec() {
+  local grep_flags=""
+  if [[ "$1" == "-i" ]]; then
+    grep_flags="-i"
+    shift
+  fi
+  local pattern="$1"
+
+  if [ -s "$TMP_FILE" ]; then
+    # We pass /dev/null as an explicit argument so that grep always outputs the filename
+    # even if xargs only passes a single file.
+    # shellcheck disable=SC2086
+    xargs -0 -r grep $grep_flags $GREP_OPTS -E "$pattern" /dev/null < "$TMP_FILE" 2>/dev/null || true
+  fi
+}
+
+run_sections "run_grep_exec"
 
 echo
 echo "=== Search complete ==="

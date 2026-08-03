@@ -1,4 +1,3 @@
-
-## 2024-05-16 - [Optimize basename in bash loops]
-**Learning:** Calling the external command `basename` inside loops in shell scripts creates significant subshell process-forking overhead.
-**Action:** Use native bash parameter expansion (e.g., `${var##*/}` for basename, and `${var%.ext}` to remove extensions) to achieve the same result orders of magnitude faster.
+## 2024-05-24 - [Fix find-api-calls.sh optional argument bug and optimize]
+**Learning:** In `find-api-calls.sh`, `run_grep` fails to properly shift optional arguments like `-i`. Calling `run_grep -i '(pattern)'` passes `-i` as `$1` and maps `-i` to `pattern`, causing grep to execute `grep -rn -E "-i" "dir"` which searches for the literal string `-i` instead of ignoring case for `pattern`. This is a critical bug. Additionally, executing 14 separate `grep -r` commands on a large decompiled source tree is highly inefficient.
+**Action:** When implementing wrapper bash functions for commands like `grep`, explicitly handle optional flags (e.g. using `shift` or an options variable) to prevent flags like `-i` from being erroneously interpreted as positional arguments. When optimizing bash scripts performing multiple `grep` searches over large directories, use a two-pass architecture (first pass `grep -rilZE` to cache filenames into a temporary file, then `xargs -0 grep` for specific searches).
