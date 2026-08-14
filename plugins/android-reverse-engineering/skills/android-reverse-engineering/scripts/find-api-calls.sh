@@ -60,58 +60,82 @@ fi
 
 GREP_OPTS="-rn --include=*.java --include=*.kt"
 
+declare -a COMMAND_LABELS=()
+declare -a COMMAND_OPTS=()
+declare -a COMMAND_PATTERNS=()
+
 section() {
   echo
   echo "==== $1 ===="
   echo
 }
 
-run_grep() {
+add_search() {
+  local label="$1"
+  shift
+  local opts=""
+  if [[ "$1" == "-i" ]]; then
+    opts="-i"
+    shift
+  fi
   local pattern="$1"
-  # shellcheck disable=SC2086
-  grep $GREP_OPTS -E "$pattern" "$SOURCE_DIR" 2>/dev/null || true
+  COMMAND_LABELS+=("$label")
+  COMMAND_OPTS+=("$opts")
+  COMMAND_PATTERNS+=("$pattern")
 }
 
 # --- Retrofit ---
 if [[ "$SEARCH_ALL" == true || "$SEARCH_RETROFIT" == true ]]; then
-  section "Retrofit Annotations"
-  run_grep '@(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS|HTTP)\s*\('
-  section "Retrofit Headers & Parameters"
-  run_grep '@(Headers|Header|Query|QueryMap|Path|Body|Field|FieldMap|Part|PartMap|Url)\s*\('
-  section "Retrofit Base URL"
-  run_grep '(baseUrl|base_url)\s*\('
+  add_search "Retrofit Annotations" '@(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS|HTTP)\s*\('
+  add_search "Retrofit Headers & Parameters" '@(Headers|Header|Query|QueryMap|Path|Body|Field|FieldMap|Part|PartMap|Url)\s*\('
+  add_search "Retrofit Base URL" '(baseUrl|base_url)\s*\('
 fi
 
 # --- OkHttp ---
 if [[ "$SEARCH_ALL" == true || "$SEARCH_OKHTTP" == true ]]; then
-  section "OkHttp Request Building"
-  run_grep '(Request\.Builder|HttpUrl|\.newCall|\.enqueue|addInterceptor|addNetworkInterceptor)'
-  section "OkHttp URL Construction"
-  run_grep '(\.url\s*\(|\.addQueryParameter|\.addPathSegment|\.scheme\s*\(|\.host\s*\()'
+  add_search "OkHttp Request Building" '(Request\.Builder|HttpUrl|\.newCall|\.enqueue|addInterceptor|addNetworkInterceptor)'
+  add_search "OkHttp URL Construction" '(\.url\s*\(|\.addQueryParameter|\.addPathSegment|\.scheme\s*\(|\.host\s*\()'
 fi
 
 # --- Volley ---
 if [[ "$SEARCH_ALL" == true || "$SEARCH_VOLLEY" == true ]]; then
-  section "Volley Requests"
-  run_grep '(StringRequest|JsonObjectRequest|JsonArrayRequest|ImageRequest|RequestQueue|Volley\.newRequestQueue)'
+  add_search "Volley Requests" '(StringRequest|JsonObjectRequest|JsonArrayRequest|ImageRequest|RequestQueue|Volley\.newRequestQueue)'
 fi
 
 # --- Hardcoded URLs ---
 if [[ "$SEARCH_ALL" == true || "$SEARCH_URLS" == true ]]; then
-  section "Hardcoded URLs (http:// and https://)"
-  run_grep '"https?://[^"]+'
-  section "HttpURLConnection"
-  run_grep '(openConnection|setRequestMethod|HttpURLConnection|HttpsURLConnection)'
-  section "WebView URLs"
-  run_grep '(loadUrl|loadData|evaluateJavascript|addJavascriptInterface|WebViewClient|WebChromeClient)'
+  add_search "Hardcoded URLs (http:// and https://)" '"https?://[^"]+'
+  add_search "HttpURLConnection" '(openConnection|setRequestMethod|HttpURLConnection|HttpsURLConnection)'
+  add_search "WebView URLs" '(loadUrl|loadData|evaluateJavascript|addJavascriptInterface|WebViewClient|WebChromeClient)'
 fi
 
 # --- Auth patterns ---
 if [[ "$SEARCH_ALL" == true || "$SEARCH_AUTH" == true ]]; then
-  section "Authentication & API Keys"
-  run_grep -i '(api[_-]?key|auth[_-]?token|bearer|authorization|x-api-key|client[_-]?secret|access[_-]?token)'
-  section "Base URLs and Constants"
-  run_grep -i '(BASE_URL|API_URL|SERVER_URL|ENDPOINT|API_BASE|HOST_NAME)'
+  add_search "Authentication & API Keys" -i '(api[_-]?key|auth[_-]?token|bearer|authorization|x-api-key|client[_-]?secret|access[_-]?token)'
+  add_search "Base URLs and Constants" -i '(BASE_URL|API_URL|SERVER_URL|ENDPOINT|API_BASE|HOST_NAME)'
+fi
+
+if [[ ${#COMMAND_PATTERNS[@]} -gt 0 ]]; then
+  combined_pattern=$(IFS="|"; echo "${COMMAND_PATTERNS[*]}")
+
+  tmpfile=$(mktemp)
+  trap "rm -f '$tmpfile'" EXIT
+
+  # Pass 1: Find matching files
+  grep -ilZE $GREP_OPTS "$combined_pattern" "$SOURCE_DIR" 2>/dev/null > "$tmpfile" || true
+
+  # Pass 2: Execute specific searches only on matching files
+  for i in "${!COMMAND_PATTERNS[@]}"; do
+    label="${COMMAND_LABELS[$i]}"
+    opts="${COMMAND_OPTS[$i]}"
+    pattern="${COMMAND_PATTERNS[$i]}"
+
+    section "$label"
+    if [[ -s "$tmpfile" ]]; then
+      # shellcheck disable=SC2086
+      xargs -0 grep $GREP_OPTS $opts -E "$pattern" /dev/null < "$tmpfile" 2>/dev/null || true
+    fi
+  done
 fi
 
 echo
